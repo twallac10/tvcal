@@ -203,13 +203,13 @@ def test_auth_logout_clears_cookie(monkeypatch):
 def test_auth_status_reports_authenticated(monkeypatch):
     monkeypatch.setattr(auth, "get_username", lambda req: "alice")
     response = function_app.auth_status(_request("GET", "auth/status"))
-    assert json.loads(response.get_body()) == {"authenticated": True, "username": "alice"}
+    assert json.loads(response.get_body()) == {"authenticated": True, "username": "alice", "admin": False}
 
 
 def test_auth_status_reports_unauthenticated(monkeypatch):
     monkeypatch.setattr(auth, "get_username", lambda req: None)
     response = function_app.auth_status(_request("GET", "auth/status"))
-    assert json.loads(response.get_body()) == {"authenticated": False, "username": None}
+    assert json.loads(response.get_body()) == {"authenticated": False, "username": None, "admin": False}
 
 
 # Routes deliberately reachable without a session, each with the reason it
@@ -263,6 +263,8 @@ def test_protected_routes_return_401_without_a_session(monkeypatch):
         ),
         lambda: function_app.search(_request("GET", "shows/search", params={"q": "fringe"})),
         lambda: function_app.auth_change_password(_request("POST", "auth/change-password", body=b"{}")),
+        lambda: function_app.admin_users(_request("GET", "admin/users")),
+        lambda: function_app.admin_reset_password(_request("POST", "admin/reset-password", body=b"{}")),
     ]
     for call in protected:
         assert call().status_code == 401

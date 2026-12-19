@@ -275,6 +275,13 @@ def create_account(username: str, password_hash: str, salt: str, iterations: int
         raise UsernameTaken(f"Username '{username}' is already taken.")
 
 
+def list_accounts() -> list[str]:
+    """Every account's username, sorted. Usernames only -- never hashes."""
+    client = _table_client()
+    entities = client.query_entities(f"PartitionKey eq '{_ACCOUNTS_PARTITION}'", select=["RowKey"])
+    return sorted(entity["RowKey"] for entity in entities)
+
+
 def get_account(username: str) -> dict:
     validate_token(username)
     client = _table_client()

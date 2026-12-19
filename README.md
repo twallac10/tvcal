@@ -39,9 +39,10 @@ Changing a password doesn't change the calendar link. If someone else might
 have that too, use "Reset calendar link" as well.
 
 **Forgotten passwords**: accounts have no email address, so there's no
-self-service reset. Whoever runs the app resets it from their own machine
-(see **Resetting a forgotten password** below), and the person then changes
-it in the app. Rotating `SESSION_SECRET` is still there as a kill switch
+self-service reset. The admin account (see **Admin** below) resets it from
+the app, or whoever runs the app resets it from their own machine (see
+**Resetting a forgotten password**), and the person then changes it in the
+app. Rotating `SESSION_SECRET` is still there as a kill switch
 that signs everyone out at once.
 
 `/calendar.ics` is deliberately **not** behind this login: calendar apps
@@ -90,8 +91,17 @@ valid session cookie (see **Signing in**).
   `401`, since the session itself is fine), `400` for a new password outside
   8–1024 characters.
 - `POST /auth/logout` — clears the session cookie.
-- `GET /auth/status` — `{"authenticated": bool, "username": str | null}` for
-  the current cookie.
+- `GET /auth/status` — `{"authenticated": bool, "username": str | null,
+  "admin": bool}` for the current cookie.
+- `GET /admin/users` — admin only (`403` otherwise). `{"users": [...]}`,
+  every username except the admin's. Usernames only.
+- `POST /admin/reset-password` — admin only. Body `{"username",
+  "admin_password"}`. Checks the admin's own password, gives that user a
+  random temporary password, signs them out everywhere, and returns
+  `{"username", "temporary_password"}` once. `403` for a wrong admin
+  password, `429` after 5 wrong ones in 15 minutes, `400` for the admin's
+  own account (use "Change password"), `404` for an unknown user, `409` if
+  that user changed their password at the same moment.
 
 ### `GET /shows/search?q=<name>`
 
@@ -317,7 +327,8 @@ settings are the three above: `AzureWebJobsDisableHomepage=true` (without it
 the UI at `/` is shadowed by Azure's default placeholder page even though
 every other route works), `SIGNUP_CODE` (without it nobody can create an
 account), and `SESSION_SECRET` (signs session cookies — without it every
-session-gated route fails closed). `AzureWebJobsStorage` is also where the
+session-gated route fails closed). `ADMIN_USERNAME` is optional: set it to
+your account's username to get the admin section (see **Admin**). `AzureWebJobsStorage` is also where the
 watchlist and account tables live — no separate storage account needed
 beyond the one linked at creation.
 
@@ -332,6 +343,42 @@ az functionapp config appsettings set \
   --name <function-app-name> \
   --settings SIGNUP_CODE=<new value>
 ```
+
+## Admin
+
+One account can be the admin, named by the `ADMIN_USERNAME` app setting
+(case doesn't matter). It's a setting, not code, so the name isn't in this
+public repo. If it's not set, nobody is admin.
+
+The admin sees a **Users (admin)** section at the bottom of the home page.
+It lists the other accounts, with a **Reset password** button for each:
+
+1. Type your own password in the box at the top of the section.
+2. Tap **Reset password** next to the user and confirm.
+3. A temporary password appears once, with a **Copy** button. Send it to
+   them. They've been signed out everywhere.
+4. They sign in with it and change it under "Change password".
+
+Only the temporary password's hash is stored, and it's never logged. Wrong
+admin passwords are limited to 5 per 15 minutes (counted per app instance,
+in memory). The admin can't reset their own password here; use "Change
+password".
+
+### Turning on the admin section
+
+After deploying this version, set `ADMIN_USERNAME` to your username and
+reload the app. Changing an app setting restarts the app, which is fine.
+
+```bash
+az functionapp config appsettings set \
+  --resource-group <resource-group> \
+  --name <function-app-name> \
+  --settings ADMIN_USERNAME=<your-username>
+```
+
+Or in the Azure portal: Function App → Settings → Environment variables →
+Add `ADMIN_USERNAME` → Apply. Sign out and back in (or reload) and the
+**Users (admin)** section appears at the bottom of the home page.
 
 ## Resetting a forgotten password
 
@@ -350,7 +397,8 @@ The connection string is set for that one command only, so it doesn't stay
 in your shell.
 
 Tell them the new password, and have them change it under "Change
-password" once they're signed in. The script isn't deployed with the app
+password" once they're signed in. This also works for the admin's own
+account, or if `ADMIN_USERNAME` isn't set. The script isn't deployed with the app
 (`scripts/` is in `.funcignore`).
 
 ## Project layout
