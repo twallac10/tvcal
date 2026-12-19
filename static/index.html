@@ -118,7 +118,7 @@
   .show-info { flex: 1; min-width: 0; }
   .show-info h3, .show-info .show-name { margin: 0; font-size: 0.98rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .show-info p { margin: 2px 0 0; font-size: 0.85rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #watchlist-items {
+  #watchlist-items, #admin-users {
     list-style: none;
     margin: 0;
     padding: 0;
@@ -136,6 +136,8 @@
     font-size: 0.95rem;
   }
   .feed-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  #admin-users { margin: 12px 0 0; }
+  #admin-result { margin-top: 12px; }
   .feed-row input { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.85rem; flex: 1 1 220px; }
   .subscribe-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   a.button-link {
@@ -277,6 +279,25 @@
           <p class="hint">This signs you out on your other devices. It doesn't change your calendar link: if someone else might have that too, use "Reset calendar link" above.</p>
         </details>
       </section>
+
+      <section id="admin" hidden>
+        <details id="admin-details">
+          <summary>Users (admin)</summary>
+          <form id="admin-form" class="auth-form" onsubmit="return false">
+            <input type="password" id="admin-password" placeholder="Your password (needed to reset)" autocomplete="current-password">
+          </form>
+          <ul id="admin-users"></ul>
+          <p id="admin-error" class="error" hidden></p>
+          <div id="admin-result" hidden>
+            <p class="hint" id="admin-result-label"></p>
+            <div class="feed-row">
+              <input type="text" id="admin-temp-password" readonly>
+              <button type="button" id="admin-copy-btn" class="secondary">Copy</button>
+            </div>
+            <p class="hint">Shown once. Send it to them, and ask them to change it with "Change password" after signing in. They've been signed out everywhere.</p>
+          </div>
+        </details>
+      </section>
     </div>
   </div>
 </main>
@@ -289,6 +310,7 @@
   // of overwriting what's on screen -- possibly with another account's data.
   const state = {
     username: null,
+    admin: false,
     feedToken: null,
     watchlist: [],
     upcoming: {},
@@ -373,6 +395,10 @@
     document.getElementById("password-error").hidden = true;
     document.getElementById("password-details").open = false;
 
+    // Nor the admin section, its user list, or a temporary password.
+    state.admin = false;
+    clearAdminSection();
+
     document.getElementById("loading-section").hidden = true;
     document.getElementById("login-section").hidden = false;
     document.getElementById("app-section").hidden = true;
@@ -389,6 +415,8 @@
     // defaultValue, not value, so the form's reset() after a change keeps it.
     document.getElementById("password-form-username").defaultValue = state.username || "";
     loadWatchlist();
+    document.getElementById("admin").hidden = !state.admin;
+    if (state.admin) loadAdminUsers();
 
     // A reload (or re-login) while on a results page stays on it.
     if (history.state && history.state.view === "results") {
@@ -451,6 +479,7 @@
     const data = await res.json();
     if (data.authenticated) {
       state.username = data.username;
+      state.admin = Boolean(data.admin);
       showApp();
     } else {
       showLoginForm();
@@ -879,6 +908,7 @@
       document.getElementById("login-password").value = "";
       state.username = username.toLowerCase();
       showApp();
+      refreshAdmin();
     } else {
       await showAuthError(res, "Incorrect username or password.");
     }
@@ -901,6 +931,7 @@
       document.getElementById("signup-code").value = "";
       state.username = username.toLowerCase();
       showApp();
+      refreshAdmin();
     } else {
       await showAuthError(res, "Couldn't create account.");
     }
@@ -938,6 +969,132 @@
       errorEl.textContent = await errorMessage(res, "Couldn't change your password. Try again.");
       errorEl.hidden = false;
     }
+  });
+
+  // -- admin: list other users and reset their passwords -----------------
+  //
+  // Only shown when /auth/status says this account is the admin; the
+  // server checks that again on every admin request regardless.
+
+  function clearAdminSection() {
+    state.adminSeq = (state.adminSeq || 0) + 1;
+    document.getElementById("admin").hidden = true;
+    document.getElementById("admin-details").open = false;
+    document.getElementById("admin-password").value = "";
+    document.getElementById("admin-users").innerHTML = "";
+    document.getElementById("admin-error").hidden = true;
+    document.getElementById("admin-result").hidden = true;
+    document.getElementById("admin-temp-password").value = "";
+  }
+
+  // After signing in, which doesn't say whether this is the admin.
+  async function refreshAdmin() {
+    const username = state.username;
+    const res = await apiFetch("/auth/status");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (state.username !== username || data.username !== username || !data.admin) return;
+    state.admin = true;
+    document.getElementById("admin").hidden = false;
+    loadAdminUsers();
+  }
+
+  function showAdminError(message) {
+    const errorEl = document.getElementById("admin-error");
+    errorEl.textContent = message;
+    errorEl.hidden = false;
+  }
+
+  async function loadAdminUsers() {
+    const seq = state.adminSeq = (state.adminSeq || 0) + 1;
+    const res = await apiFetch("/admin/users");
+    if (seq !== state.adminSeq) return;
+    if (!res.ok) {
+      if (res.status !== 401) showAdminError(await errorMessage(res, "Couldn't load the users."));
+      return;
+    }
+    const { users } = await res.json();
+    if (seq !== state.adminSeq) return;
+    const list = document.getElementById("admin-users");
+    list.innerHTML = "";
+    if (users.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "empty";
+      empty.textContent = "No other users yet.";
+      list.appendChild(empty);
+      return;
+    }
+    for (const username of users) {
+      const item = document.createElement("li");
+      item.className = "watchlist-item";
+      const name = document.createElement("div");
+      name.className = "show-name";
+      name.textContent = username;
+      item.appendChild(name);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary";
+      button.textContent = "Reset password";
+      button.setAttribute("aria-label", `Reset password for ${username}`);
+      button.addEventListener("click", () => resetUserPassword(username, button));
+      item.appendChild(button);
+      list.appendChild(item);
+    }
+  }
+
+  async function resetUserPassword(username, button) {
+    document.getElementById("admin-error").hidden = true;
+    document.getElementById("admin-result").hidden = true;
+    document.getElementById("admin-temp-password").value = "";
+    const passwordInput = document.getElementById("admin-password");
+    if (!passwordInput.value) {
+      showAdminError("Enter your own password first.");
+      passwordInput.focus();
+      return;
+    }
+    if (!confirm(`Reset ${username}'s password?\n\nThey'll be signed out everywhere and need the new password you're shown.`)) {
+      return;
+    }
+
+    const seq = state.adminSeq;
+    button.disabled = true;
+    button.textContent = "Resetting…";
+    const res = await apiFetch("/admin/reset-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, admin_password: passwordInput.value }),
+    });
+    button.disabled = false;
+    button.textContent = "Reset password";
+    if (seq !== state.adminSeq) return; // signed out meanwhile
+    if (!res.ok) {
+      if (res.status !== 401) showAdminError(await errorMessage(res, "Couldn't reset the password. Try again."));
+      return;
+    }
+    const data = await res.json();
+    if (seq !== state.adminSeq) return;
+    passwordInput.value = "";
+    document.getElementById("admin-result-label").textContent = `New temporary password for ${data.username}:`;
+    document.getElementById("admin-temp-password").value = data.temporary_password;
+    document.getElementById("admin-result").hidden = false;
+  }
+
+  document.getElementById("admin-copy-btn").addEventListener("click", async () => {
+    const input = document.getElementById("admin-temp-password");
+    input.select();
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(input.value);
+    } catch (err) {
+      copied = document.execCommand("copy");
+    }
+    if (!copied) {
+      notify("Couldn't copy automatically. The password is selected: copy it from there.");
+      return;
+    }
+    const btn = document.getElementById("admin-copy-btn");
+    btn.textContent = "Copied!";
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
   });
 
   document.getElementById("logout-btn").addEventListener("click", async () => {

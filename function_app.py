@@ -201,12 +201,108 @@ def auth_change_password(req: func.HttpRequest) -> func.HttpResponse:
 
 @app.route(route="auth/status", methods=["GET"])
 def auth_status(req: func.HttpRequest) -> func.HttpResponse:
-    """GET /auth/status -> {"authenticated": bool, "username": str | None}."""
+    """GET /auth/status -> {"authenticated": bool, "username": str | None, "admin": bool}."""
     username = auth.get_username(req)
     return func.HttpResponse(
-        json.dumps({"authenticated": username is not None, "username": username}),
+        json.dumps(
+            {
+                "authenticated": username is not None,
+                "username": username,
+                "admin": auth.is_admin(username),
+            }
+        ),
         status_code=200,
         mimetype="application/json",
+    )
+
+
+# Admin responses carry other people's details (and, for a reset, a
+# password), so no browser or proxy should keep a copy.
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _not_admin() -> func.HttpResponse:
+    return func.HttpResponse("Only the admin can do that.", status_code=403)
+
+
+@app.route(route="admin/users", methods=["GET"])
+@auth.require_session
+def admin_users(req: func.HttpRequest) -> func.HttpResponse:
+    """GET /admin/users -> {"users": [username, ...]}, everyone but the admin.
+
+    Admin only (the ADMIN_USERNAME app setting); 403 for anyone else.
+    """
+    admin = auth.get_username(req)
+    if not auth.is_admin(admin):
+        return _not_admin()
+    users = [username for username in storage.list_accounts() if username != admin.lower()]
+    return func.HttpResponse(
+        json.dumps({"users": users}), status_code=200, mimetype="application/json", headers=_NO_STORE
+    )
+
+
+@app.route(route="admin/reset-password", methods=["POST"])
+@auth.require_session
+def admin_reset_password(req: func.HttpRequest) -> func.HttpResponse:
+    """POST /admin/reset-password  body: {"username", "admin_password"}
+    -> {"username", "temporary_password"}.
+
+    Admin only. Re-checks the admin's own password, so a session left open
+    on someone else's device can't reset anyone. Gives the user a random
+    temporary password, shown only in this response, and signs them out
+    everywhere. The admin's own password goes through "Change password".
+    """
+    admin = auth.get_username(req)
+    if not auth.is_admin(admin):
+        return _not_admin()
+
+    body = _json_object(req)
+    if body is None:
+        return func.HttpResponse("Request body must be a JSON object.", status_code=400)
+    target = body.get("username")
+    admin_password = body.get("admin_password")
+    if not isinstance(target, str) or not isinstance(admin_password, str) or not admin_password:
+        return func.HttpResponse(
+            "Body must include 'username' and 'admin_password'.", status_code=400
+        )
+    try:
+        target = auth.validate_username(target)
+    except auth.InvalidUsername as exc:
+        return func.HttpResponse(str(exc), status_code=400)
+    if target == admin.lower():
+        return func.HttpResponse(
+            "Use \"Change password\" to change your own password.", status_code=400
+        )
+
+    if auth.admin_password_locked(admin):
+        return func.HttpResponse(
+            "Too many wrong passwords. Try again in 15 minutes.", status_code=429
+        )
+    # 403, not 401, as in change-password: the session itself is fine.
+    account = None
+    if len(admin_password) <= auth.MAX_PASSWORD_LENGTH:
+        account = auth.check_login(admin, admin_password)
+    if account is None:
+        auth.record_admin_failure(admin)
+        return func.HttpResponse("Your password is incorrect.", status_code=403)
+    auth.clear_admin_failures(admin)
+
+    try:
+        temporary_password = auth.admin_reset_password(target)
+    except storage.UnknownAccount:
+        return func.HttpResponse(f"No account named '{target}'.", status_code=404)
+    except storage.AccountChanged:
+        return func.HttpResponse(
+            f"'{target}' changed their password just now, so nothing was changed. Try again.",
+            status_code=409,
+        )
+    # Never the password itself.
+    logging.info("Admin '%s' reset the password for '%s'.", admin, target)
+    return func.HttpResponse(
+        json.dumps({"username": target, "temporary_password": temporary_password}),
+        status_code=200,
+        mimetype="application/json",
+        headers=_NO_STORE,
     )
 
 

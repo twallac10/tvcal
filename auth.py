@@ -32,6 +32,7 @@ import hmac
 import os
 import re
 import secrets
+import threading
 import time
 
 import azure.functions as func
@@ -135,6 +136,62 @@ def change_password(username: str, new_password: str, etag: str) -> str:
     password_hash = _hash_password(new_password, salt, PBKDF2_ITERATIONS)
     storage.set_password(username, password_hash, salt.hex(), PBKDF2_ITERATIONS, etag)
     return password_hash
+
+
+def is_admin(username: str | None) -> bool:
+    """Whether `username` is the admin named by the ADMIN_USERNAME app
+    setting (case-insensitive). Nobody is admin if it isn't set, and it's an
+    app setting rather than code so the admin's name isn't in the repo."""
+    admin = (os.environ.get("ADMIN_USERNAME") or "").strip().lower()
+    return bool(admin) and bool(username) and username.lower() == admin
+
+
+# Wrong admin passwords allowed per admin per window, before refusing
+# further tries until the window passes. Kept in memory, so it's per
+# Function App instance and resets on restart: enough to stop a stolen admin
+# session from being used to guess the admin's password at full speed.
+ADMIN_MAX_FAILURES = 5
+ADMIN_FAILURE_WINDOW_SECONDS = 15 * 60
+_admin_failures: dict[str, list[int]] = {}
+_admin_failures_lock = threading.Lock()
+
+
+def _recent_admin_failures(username: str) -> list[int]:
+    cutoff = _now() - ADMIN_FAILURE_WINDOW_SECONDS
+    recent = [t for t in _admin_failures.get(username, []) if t > cutoff]
+    _admin_failures[username] = recent
+    return recent
+
+
+def admin_password_locked(username: str) -> bool:
+    with _admin_failures_lock:
+        return len(_recent_admin_failures(username)) >= ADMIN_MAX_FAILURES
+
+
+def record_admin_failure(username: str) -> None:
+    with _admin_failures_lock:
+        _recent_admin_failures(username).append(_now())
+
+
+def clear_admin_failures(username: str) -> None:
+    with _admin_failures_lock:
+        _admin_failures.pop(username, None)
+
+
+def generate_temporary_password() -> str:
+    # 16 URL-safe characters (~96 bits): easy to read out or paste, and
+    # well past MIN_PASSWORD_LENGTH.
+    return secrets.token_urlsafe(12)
+
+
+def admin_reset_password(username: str) -> str:
+    """Give `username` a new random password, signing them out everywhere.
+    Returns the temporary password; only its hash is stored, and it's never
+    logged. Raises storage.UnknownAccount or storage.AccountChanged."""
+    account = storage.get_account(username)
+    temporary_password = generate_temporary_password()
+    change_password(username, temporary_password, account["etag"])
+    return temporary_password
 
 
 def check_login(username: str, password: str) -> dict | None:
